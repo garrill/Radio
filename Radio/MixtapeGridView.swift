@@ -125,7 +125,7 @@ private struct MixtapeTile: View {
                 colors: [.black.opacity(0.1), .black.opacity(0.35)],
                 startPoint: .top, endPoint: .bottom
             )
-            if isBuffering || isPlaying || isHovered {
+            if isBuffering || isHovered {
                 Rectangle().fill(.black.opacity(0.35))
             }
 
@@ -155,7 +155,6 @@ private struct MixtapeTile: View {
 
                     if isPlaying && player.isPanelVisible {
                         WaveformView(levels: player.levels)
-                            .frame(width: 22, height: 18)
                             .foregroundStyle(.white)
                             .opacity(centerGlyph == .waveform ? 1 : 0)
                     }

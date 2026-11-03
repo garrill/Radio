@@ -112,8 +112,10 @@ struct WaveformView: View {
 
     var body: some View {
         #if os(macOS)
+        // The NSView fills this box and lays the bars out itself, so it can pick the bar
+        // width for the screen's scale and snap the group to whole device pixels.
         CoreAnimationWaveform(isActive: isActive, levels: levels)
-            .frame(width: WaveformMetrics.width, height: WaveformMetrics.maxBarHeight)
+            .frame(width: WaveformMetrics.frameWidth, height: WaveformMetrics.maxBarHeight)
         #else
         SwiftUIWaveform(isActive: isActive)
         #endif
@@ -121,13 +123,39 @@ struct WaveformView: View {
 }
 
 private enum WaveformMetrics {
+    /// Bar width on 2x (and denser) screens; 1x screens use `barWidth1x` instead, since a
+    /// 2.5pt bar can't land on whole pixels there.
     static let barWidth: CGFloat = 2.5
+    static let barWidth1x: CGFloat = 3
     static let spacing: CGFloat = 2
     static let barCount = 5
     static let maxBarHeight: CGFloat = 14
     /// Silent bars rest as dots rather than vanishing.
     static let minBarHeight: CGFloat = 2.5
-    static let width = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * spacing
+    /// How far past SDR white the bars glow on EDR/XDR displays (1 = plain SDR white).
+    /// SDR screens tone-map this back down to solid white.
+    static let hdrHeadroom: CGFloat = 2
+
+    /// Fully opaque white in extended linear Display P3, tagged with `hdrHeadroom` so a
+    /// layer with `preferredDynamicRange = .constrainedHigh` renders it brighter than UI white.
+    static let barColor: CGColor = {
+        let h = hdrHeadroom
+        if let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3),
+           let color = CGColor(headroom: Float(h), colorSpace: space, red: h, green: h, blue: h, alpha: 1) {
+            return color
+        }
+        return CGColor(gray: 1, alpha: 1)
+    }()
+    /// Room for the widest (1x) layout.
+    static let frameWidth = groupWidth(barWidth: barWidth1x)
+
+    static func barWidth(forScale scale: CGFloat) -> CGFloat {
+        scale >= 2 ? barWidth : barWidth1x
+    }
+
+    static func groupWidth(barWidth: CGFloat) -> CGFloat {
+        CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * spacing
+    }
 
     /// Two keyframes the bars ease between; every value is <= `maxBarHeight`.
     static let heights: [[CGFloat]] = [
@@ -142,52 +170,104 @@ private enum WaveformMetrics {
 /// `glassEffect` display-list recommit. A `.repeatForever` SwiftUI animation here instead
 /// costs ~30% CPU while the panel is open (~2% otherwise).
 ///
-/// With `levels`, a 30 fps display link sets each bar's scale straight on its layer from the
+/// With `levels`, a 30 fps display link sets each bar's height straight on its layer from the
 /// live spectrum — still no SwiftUI involvement — so the bars follow the music and go flat
 /// on dead air.
+///
+/// Bars are sized via `bounds.size.height` rather than a y-scale transform so the
+/// `cornerRadius` caps stay fully round at every height.
 private struct CoreAnimationWaveform: NSViewRepresentable {
     let isActive: Bool
     let levels: AudioLevels?
 
-    func makeNSView(context: Context) -> NSView {
+    func makeNSView(context: Context) -> WaveformBarsView {
         let m = WaveformMetrics.self
-        let view = NSView(frame: CGRect(x: 0, y: 0, width: m.width, height: m.maxBarHeight))
-        view.wantsLayer = true
-
+        let view = WaveformBarsView(frame: CGRect(x: 0, y: 0, width: m.frameWidth, height: m.maxBarHeight))
         for i in 0..<m.barCount {
             let bar = CALayer()
-            // Anchor at the bottom edge so scaling `transform.scale.y` grows the bar upward.
+            // Anchor at the bottom edge so changing the height grows the bar upward.
             bar.anchorPoint = CGPoint(x: 0.5, y: 0)
-            bar.bounds = CGRect(x: 0, y: 0, width: m.barWidth, height: m.maxBarHeight)
-            bar.position = CGPoint(x: CGFloat(i) * (m.barWidth + m.spacing) + m.barWidth / 2, y: 0)
-            bar.cornerRadius = m.barWidth / 2
-            bar.backgroundColor = NSColor.white.cgColor
-            // Resting state matches the animation's `fromValue`, so there's no snap on add/remove.
-            bar.transform = CATransform3DMakeScale(1, m.heights[0][i] / m.maxBarHeight, 1)
+            bar.backgroundColor = m.barColor
+            bar.preferredDynamicRange = .constrainedHigh
+            // Resting height matches the animation's `fromValue`, so there's no snap on add/remove.
+            bar.bounds = CGRect(x: 0, y: 0, width: m.barWidth, height: m.heights[0][i])
             view.layer?.addSublayer(bar)
-            context.coordinator.bars.append(bar)
+            view.bars.append(bar)
         }
+        context.coordinator.view = view
+        view.needsLayout = true
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
+    func updateNSView(_ nsView: WaveformBarsView, context: Context) {
         context.coordinator.levels = levels
         context.coordinator.attach(to: nsView)
         context.coordinator.setActive(isActive)
     }
 
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+    static func dismantleNSView(_ nsView: WaveformBarsView, coordinator: Coordinator) {
         coordinator.invalidate()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator: NSObject {
+    final class WaveformBarsView: NSView {
         var bars: [CALayer] = []
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override var isFlipped: Bool { false }
+
+        override func viewDidChangeBackingProperties() {
+            super.viewDidChangeBackingProperties()
+            needsLayout = true
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            needsLayout = true
+        }
+
+        override func layout() {
+            super.layout()
+            let m = WaveformMetrics.self
+            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            let barWidth = m.barWidth(forScale: scale)
+            let groupWidth = m.groupWidth(barWidth: barWidth)
+
+            // Centre the group, then snap its left edge and baseline to whole device pixels
+            // in window space (the view's own origin may sit on a fractional point).
+            let ideal = CGPoint(x: (bounds.width - groupWidth) / 2,
+                                y: (bounds.height - m.maxBarHeight) / 2)
+            let backing = convertToBacking(ideal)
+            let origin = convertFromBacking(CGPoint(x: backing.x.rounded(), y: backing.y.rounded()))
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (i, bar) in bars.enumerated() {
+                bar.contentsScale = scale
+                bar.cornerRadius = barWidth / 2
+                bar.bounds.size.width = barWidth
+                bar.position = CGPoint(x: origin.x + CGFloat(i) * (barWidth + m.spacing) + barWidth / 2,
+                                       y: origin.y)
+            }
+            CATransaction.commit()
+        }
+    }
+
+    final class Coordinator: NSObject {
+        weak var view: WaveformBarsView?
         var levels: AudioLevels?
         private var displayLink: CADisplayLink?
         /// Eased per-bar heights (0…1) so ~20 Hz analysis reads as smooth 30 fps motion.
         private var shown = [CGFloat](repeating: 0, count: WaveformMetrics.barCount)
+
+        private var bars: [CALayer] { view?.bars ?? [] }
 
         func attach(to view: NSView) {
             guard displayLink == nil, levels != nil else { return }
@@ -207,13 +287,11 @@ private struct CoreAnimationWaveform: NSViewRepresentable {
             guard let levels else { return }
             let m = WaveformMetrics.self
             let target = levels.snapshot()
-            let minScale = m.minBarHeight / m.maxBarHeight
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             for (i, bar) in bars.enumerated() where i < target.count {
                 shown[i] += (CGFloat(target[i]) - shown[i]) * 0.45
-                let scale = minScale + (1 - minScale) * shown[i]
-                bar.transform = CATransform3DMakeScale(1, scale, 1)
+                bar.bounds.size.height = m.minBarHeight + (m.maxBarHeight - m.minBarHeight) * shown[i]
             }
             CATransaction.commit()
         }
@@ -227,9 +305,9 @@ private struct CoreAnimationWaveform: NSViewRepresentable {
             for (i, bar) in bars.enumerated() {
                 if active {
                     guard bar.animation(forKey: "eq") == nil else { continue }
-                    let anim = CABasicAnimation(keyPath: "transform.scale.y")
-                    anim.fromValue = m.heights[0][i] / m.maxBarHeight
-                    anim.toValue = m.heights[1][i] / m.maxBarHeight
+                    let anim = CABasicAnimation(keyPath: "bounds.size.height")
+                    anim.fromValue = m.heights[0][i]
+                    anim.toValue = m.heights[1][i]
                     anim.duration = 0.45
                     anim.autoreverses = true
                     anim.repeatCount = .infinity

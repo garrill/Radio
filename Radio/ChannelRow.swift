@@ -104,7 +104,7 @@ struct ChannelRow: View {
             // Dark scrim whenever there's an overlay to show
             if isBuffering || isPlaying || isHovered {
                 Rectangle()
-                    .fill(.black.opacity(0.45))
+                    .fill(.black.opacity(0.2))
                     .frame(width: artworkDimension, height: artworkDimension)
             }
 
@@ -126,7 +126,6 @@ struct ChannelRow: View {
                     .foregroundStyle(.white)
             } else if isPlaying && player.isPanelVisible {
                 WaveformView(levels: player.levels)
-                    .frame(width: 22, height: 18)
                     .foregroundStyle(.white)
             } else if isHovered {
                 Image(systemName: "play.fill")
