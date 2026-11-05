@@ -33,6 +33,29 @@ private func decode(_ data: Data, chunkSize: Int) throws -> [AVAudioPCMBuffer] {
     return buffers
 }
 
+/// Inserts 600 junk bytes after every 7th frame of a 44.1 kHz MPEG-1 Layer III file.
+private func withJunkBetweenFrames(_ mp3: Data) throws -> Data {
+    let bytes = [UInt8](mp3)
+    func frameLength(at i: Int) -> Int? {
+        guard i + 4 <= bytes.count, bytes[i] == 0xFF, bytes[i + 1] & 0xE0 == 0xE0 else { return nil }
+        let kbps = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0][Int(bytes[i + 2] >> 4)]
+        guard kbps > 0 else { return nil }
+        return 144 * kbps * 1_000 / 44_100 + Int((bytes[i + 2] >> 1) & 1)
+    }
+    var i = 0
+    while i < bytes.count, frameLength(at: i) == nil { i += 1 }
+    var output = Array(bytes[..<i])
+    var frameCount = 0
+    while let length = frameLength(at: i), i + length <= bytes.count {
+        output += bytes[i..<(i + length)]
+        i += length
+        frameCount += 1
+        if frameCount % 7 == 0 { output += [UInt8](repeating: 0, count: 600) }
+    }
+    try #require(frameCount > 14)
+    return Data(output)
+}
+
 private func peak(of buffers: [AVAudioPCMBuffer]) -> Float {
     buffers.reduce(0) { result, buffer in
         var p: Float = 0
@@ -58,6 +81,19 @@ struct MP3StreamDecoderTests {
         let data = try fixture("tone").dropFirst(1_001)
         let buffers = try decode(Data(data), chunkSize: 4_096)
         #expect(peak(of: buffers) > 0.01)
+    }
+
+    /// `AudioFileStream` hands over the raw byte range, including anything it skipped between
+    /// frames, so that range can be larger than the packets it describes. Copying it whole
+    /// overran the compressed buffer and corrupted Core Audio's heap, which trapped later in an
+    /// unrelated allocation or free. Hence the repeats: one overrun alone often survives.
+    @Test func junkBetweenFramesIsSkippedWithoutOverrunningTheBuffer() throws {
+        let data = try withJunkBetweenFrames(fixture("tone"))
+        for _ in 0..<500 {
+            let buffers = try decode(data, chunkSize: 16_384)
+            let frames = buffers.reduce(0) { $0 + Int($1.frameLength) }
+            #expect(frames > 44_100)   // the junk is dropped, the audio around it survives
+        }
     }
 
     @Test func silenceDecodesToSilence() throws {

@@ -316,13 +316,36 @@ nonisolated final class MP3StreamDecoder {
 
         var maxPacketSize = 0
         for i in 0..<Int(packetCount) { maxPacketSize = max(maxPacketSize, Int(descriptions[i].mDataByteSize)) }
+        guard maxPacketSize > 0 else { return }
         let compressed = AVAudioCompressedBuffer(
             format: inputFormat, packetCapacity: AVAudioPacketCount(packetCount), maximumPacketSize: maxPacketSize
         )
-        compressed.data.copyMemory(from: bytes, byteCount: Int(byteCount))
-        compressed.packetDescriptions?.update(from: descriptions, count: Int(packetCount))
-        compressed.packetCount = AVAudioPacketCount(packetCount)
-        compressed.byteLength = byteCount
+        guard let compressedDescriptions = compressed.packetDescriptions else { return }
+
+        // Copy packet by packet. `byteCount` also spans anything the parser skipped between
+        // frames, so on a glitchy stream it can exceed the buffer's capacity — copying it whole
+        // corrupts Core Audio's heap. Packets are packed together, so offsets are rewritten.
+        var keptPackets = 0
+        var writeOffset = 0
+        for i in 0..<Int(packetCount) {
+            let description = descriptions[i]
+            let size = Int(description.mDataByteSize)
+            guard description.mStartOffset >= 0,
+                  description.mStartOffset + Int64(size) <= Int64(byteCount) else { continue }
+            (compressed.data + writeOffset).copyMemory(
+                from: bytes + Int(description.mStartOffset), byteCount: size
+            )
+            compressedDescriptions[keptPackets] = AudioStreamPacketDescription(
+                mStartOffset: Int64(writeOffset),
+                mVariableFramesInPacket: description.mVariableFramesInPacket,
+                mDataByteSize: description.mDataByteSize
+            )
+            keptPackets += 1
+            writeOffset += size
+        }
+        guard keptPackets > 0 else { return }
+        compressed.packetCount = AVAudioPacketCount(keptPackets)
+        compressed.byteLength = UInt32(writeOffset)
 
         let framesPerPacket = max(inputFormat.streamDescription.pointee.mFramesPerPacket, 1152)
         guard let pcm = AVAudioPCMBuffer(
