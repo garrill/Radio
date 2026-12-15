@@ -65,7 +65,10 @@ struct MixtapeGridView: View {
         // any one tile's small `.clipShape`'d frame — it floats freely above the grid.
         .overlayPreferenceValue(HoveredPlayingTileKey.self) { anchor in
             GeometryReader { proxy in
-                if let anchor, let title = player.currentMixtapeNowPlaying?.title {
+                if let anchor, let showTitle = player.currentMixtapeNowPlaying?.title {
+                    let title = player.secondsBehindLive > 0
+                        ? "\(showTitle) · \(SeekControls.behindLabel(player.secondsBehindLive))"
+                        : showTitle
                     let rect = proxy[anchor]
                     // Clamp against the measured `capsuleWidth` so a short capsule over an
                     // edge tile can sit right up against the panel edge (and stay centred
@@ -159,10 +162,18 @@ private struct MixtapeTile: View {
                             .opacity(centerGlyph == .waveform ? 1 : 0)
                     }
 
-                    Image(systemName: isPlaying ? "stop.fill" : "play.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .opacity(centerGlyph == .playButton ? 1 : 0)
+                    Group {
+                        if isPlaying {
+                            SeekControls(edge: edge, stopSize: 15)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .opacity(centerGlyph == .playButton ? 1 : 0)
+                    // Kept mounted for the crossfade — don't let hidden seek buttons take clicks.
+                    .allowsHitTesting(centerGlyph == .playButton)
                 }
             }
         }

@@ -18,6 +18,7 @@ struct ChannelRow: View {
     @State private var isRowHovered = false
     @State private var isTracklistHovered = false
     @State private var isBottomHovered = false
+    @State private var isBehindLabelHovered = false
     // Stable anchor for the progress TimelineView. `from: .now` re-evaluated every
     // render churns SwiftUI's UpdateFilter (~25% idle CPU with the panel open).
     @State private var timelineAnchor = Date()
@@ -121,9 +122,7 @@ struct ChannelRow: View {
                         .colorScheme(.dark)
                  }
             } else if isPlaying && isHovered {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
+                SeekControls(edge: artworkDimension, stopSize: 18)
             } else if isPlaying && player.isPanelVisible {
                 WaveformView(levels: player.levels)
                     .foregroundStyle(.white)
@@ -145,7 +144,18 @@ struct ChannelRow: View {
 
     private var channelBadge: some View {
         HStack(spacing: 2) {
-            if currentBroadcast?.isRepeat == true {
+            if isPlaying && player.secondsBehindLive > 0 {
+                Button { player.skipToLive() } label: {
+                    Text(SeekControls.behindLabel(player.secondsBehindLive))
+                        .font(.system(size: 9, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(isBehindLabelHovered ? Color.primary : Color.secondary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isBehindLabelHovered = $0 }
+                .help("Back to live")
+            } else if currentBroadcast?.isRepeat == true {
                 Image(systemName: "repeat")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.secondary)

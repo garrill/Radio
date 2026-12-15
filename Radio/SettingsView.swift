@@ -52,6 +52,7 @@ struct GeneralSettingsView: View {
     @AppStorage("showProgress") private var showProgress = true
     @AppStorage("showUpNext") private var showUpNext = true
     @AppStorage("artworkSize") private var artworkSize = ArtworkSize.medium
+    @AppStorage(RadioPlayer.rewindIntervalKey) private var rewindInterval = RadioPlayer.defaultRewindInterval
 
     // System owns login-item state — mirror it, don't persist our own copy.
     @State private var openAtLogin = LoginItem.isEnabled
@@ -65,6 +66,14 @@ struct GeneralSettingsView: View {
                             openAtLogin = LoginItem.isEnabled // registration failed — snap back
                         }
                     }
+            }
+
+            Section("Playback") {
+                Picker("Skip back", selection: $rewindInterval) {
+                    ForEach(RadioPlayer.rewindIntervalOptions, id: \.self) { seconds in
+                        Text("\(seconds) seconds").tag(seconds)
+                    }
+                }
             }
 
             Section("User interface") {

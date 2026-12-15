@@ -15,22 +15,41 @@ import Testing
 
 private final class BundleToken {}
 
-private func fixture(_ name: String) throws -> Data {
+func fixture(_ name: String) throws -> Data {
     let url = try #require(Bundle(for: BundleToken.self).url(forResource: name, withExtension: "mp3"))
     return try Data(contentsOf: url)
 }
 
-/// Feeds `data` to a decoder in `chunkSize` pieces and collects the PCM it produces.
-private func decode(_ data: Data, chunkSize: Int) throws -> [AVAudioPCMBuffer] {
-    var buffers: [AVAudioPCMBuffer] = []
-    let decoder = MP3StreamDecoder { buffers.append($0) }
+/// Feeds `data` to a parser in `chunkSize` pieces, then decodes everything it buffered — the
+/// same parse → `StreamBuffer` → decode path the engine uses at the live edge.
+func decode(_ data: Data, chunkSize: Int) throws -> [AVAudioPCMBuffer] {
+    let stream = StreamBuffer()
+    let parser = MP3StreamParser(buffer: stream)
     var offset = data.startIndex
     while offset < data.endIndex {
         let end = min(offset + chunkSize, data.endIndex)
-        try decoder.parse(data[offset..<end])
+        try parser.parse(data[offset..<end])
         offset = end
     }
+    return try decodeAll(stream)
+}
+
+func decodeAll(_ stream: StreamBuffer, from start: Int64? = nil) throws -> [AVAudioPCMBuffer] {
+    guard let inputFormat = stream.inputFormat,
+          let decoder = MP3PacketDecoder(inputFormat: inputFormat) else { return [] }
+    var buffers: [AVAudioPCMBuffer] = []
+    var index = start ?? stream.startIndex
+    while let batch = stream.read(from: index, maxCount: LiveStreamEngine.batchPackets) {
+        if let pcm = try decoder.decode(batch.buffer) { buffers.append(pcm) }
+        index = batch.endIndex
+    }
     return buffers
+}
+
+func bufferedFixture(_ name: String) throws -> StreamBuffer {
+    let stream = StreamBuffer()
+    try MP3StreamParser(buffer: stream).parse(fixture(name))
+    return stream
 }
 
 /// Inserts 600 junk bytes after every 7th frame of a 44.1 kHz MPEG-1 Layer III file.
@@ -56,7 +75,7 @@ private func withJunkBetweenFrames(_ mp3: Data) throws -> Data {
     return Data(output)
 }
 
-private func peak(of buffers: [AVAudioPCMBuffer]) -> Float {
+func peak(of buffers: [AVAudioPCMBuffer]) -> Float {
     buffers.reduce(0) { result, buffer in
         var p: Float = 0
         vDSP_maxmgv(buffer.floatChannelData![0], 1, &p, vDSP_Length(buffer.frameLength))

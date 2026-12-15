@@ -94,6 +94,20 @@ class RadioPlayer: ObservableObject {
     /// so the panel can show a "playback stopped" state; cleared when playback next starts.
     @Published var streamFailed = false
 
+    /// Whole seconds the listener is behind live after rewinding; 0 when live.
+    @Published private(set) var secondsBehindLive = 0
+    /// There's buffered history behind the playhead to rewind into.
+    @Published private(set) var canRewind = false
+
+    /// User-chosen rewind step in seconds, set in Settings → General (`@AppStorage` there).
+    static let rewindIntervalKey = "rewindInterval"
+    static let defaultRewindInterval = 15
+    static let rewindIntervalOptions = [5, 10, 15, 30, 60]
+    var rewindInterval: Int {
+        let stored = UserDefaults.standard.integer(forKey: Self.rewindIntervalKey)
+        return stored > 0 ? stored : Self.defaultRewindInterval
+    }
+
     /// App-level output volume (0…1), applied to whichever stream engine is live and persisted
     /// across launches. Independent of system volume. Every `play()` applies it to the new
     /// engine; `fadeOutAndStop` ramps the engine's own volume relative to this and
@@ -138,8 +152,8 @@ class RadioPlayer: ObservableObject {
         }
     }
 
-    /// Enabled mixtapes, in panel order. Media-key next/previous cycle through the
-    /// two live channels and then these. Kept current by `AppDelegate`.
+    /// Enabled mixtapes, in panel order. With nothing playing (previous) or when live (next),
+    /// the media keys cycle through the two live channels and then these. Kept current by `AppDelegate`.
     var mixtapeStations: [Mixtape] = []
 
     /// The Firestore-sourced show currently airing on the playing mixtape — `nil` for
@@ -148,6 +162,10 @@ class RadioPlayer: ObservableObject {
     @Published var currentMixtapeNowPlaying: MixtapeNowPlaying?
 
     private var engine: LiveStreamEngine?
+    /// Rolling compressed history of `bufferItem`'s stream. Survives automatic reconnects of
+    /// the same item; discarded on `stop()` and whenever a different item is played.
+    private var streamBuffer: StreamBuffer?
+    private var bufferItem: PlayingItem?
     private var artworkTask: Task<Void, Never>?
     private var fadeTask: Task<Void, Never>?
     // Keeps the last broadcast so media key play can restore context
@@ -214,6 +232,10 @@ class RadioPlayer: ObservableObject {
         stallTask = nil
         engine?.stop()
         engine = nil
+        streamBuffer = nil
+        bufferItem = nil
+        secondsBehindLive = 0
+        canRewind = false
         levels.reset()
         playing = nil
         isBuffering = false
@@ -240,7 +262,11 @@ class RadioPlayer: ObservableObject {
     /// `isReconnect` keeps the watchdog's attempt counter across an automatic retry;
     /// a user-initiated play resets it.
     func play(_ item: PlayingItem, broadcast: Broadcast? = nil, isReconnect: Bool = false) {
+        let keptBuffer = isReconnect && bufferItem == item ? streamBuffer : nil
         stop()
+        let buffer = keptBuffer ?? StreamBuffer()
+        streamBuffer = buffer
+        bufferItem = item
         streamFailed = false
         if !isReconnect {
             reconnectAttempts = 0
@@ -252,7 +278,9 @@ class RadioPlayer: ObservableObject {
         lastItem = item
         lastBroadcast = broadcast
 
-        let newEngine = LiveStreamEngine(url: item.streamURL, volume: volume, levels: levels) { [weak self] source, event in
+        let newEngine = LiveStreamEngine(
+            url: item.streamURL, volume: volume, levels: levels, buffer: buffer
+        ) { [weak self] source, event in
             // Ignore late events from an engine that has since been stopped or replaced.
             guard let self, self.engine === source else { return }
             self.handle(event)
@@ -281,7 +309,20 @@ class RadioPlayer: ObservableObject {
             startStallWatchdog()
         case .failed(let reason):
             handleStreamProblem(reason)
+        case .position(let behind, let rewindable):
+            if secondsBehindLive != behind { secondsBehindLive = behind }
+            if canRewind != rewindable { canRewind = rewindable }
         }
+    }
+
+    /// Jumps back `rewindInterval` seconds into the buffered history (clamped to what's held).
+    func rewind() {
+        engine?.seek(by: -Double(rewindInterval))
+    }
+
+    /// Returns to the live edge after a rewind.
+    func skipToLive() {
+        engine?.seekToLive()
     }
 
     /// Fires if the stream sits in "buffering" for `stallTimeout` without ever erroring —
@@ -356,16 +397,34 @@ class RadioPlayer: ObservableObject {
             return .success
         }
 
+        // Next: back to live when behind after a rewind, otherwise the next station.
         center.nextTrackCommand.isEnabled = true
         center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.cycleStation(by: 1) }
+            Task { @MainActor [weak self] in self?.handleNextTrackKey() }
             return .success
         }
 
+        // Previous: rewind the playing stream; with nothing playing, the previous station.
         center.previousTrackCommand.isEnabled = true
         center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.cycleStation(by: -1) }
+            Task { @MainActor [weak self] in self?.handlePreviousTrackKey() }
             return .success
+        }
+    }
+
+    func handleNextTrackKey() {
+        if playing != nil, secondsBehindLive > 0 {
+            skipToLive()
+        } else {
+            cycleStation(by: 1)
+        }
+    }
+
+    func handlePreviousTrackKey() {
+        if playing != nil {
+            rewind()
+        } else {
+            cycleStation(by: -1)
         }
     }
 
