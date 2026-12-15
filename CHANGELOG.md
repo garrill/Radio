@@ -4,6 +4,15 @@ All notable changes to Radio are recorded here. The section under `## [X.Y.Z]` f
 release is what `scripts/sign_and_update_appcast.sh` embeds as that build's Sparkle
 release notes, so keep entries user-facing.
 
+## [0.6.0]
+
+### Live audio equaliser
+
+- The equaliser is now affected by the actual stream audio 
+- See easily if NTS is transmitting silence so you can jump in the chat with your John Cage jokes 
+- Adjusted the design of the equaliser to sit on whole pixels
+- Fixed a bug that crashed the app when bad data is sent down the stream.
+
 ## [0.5.1]
 
 ### MacOS 27 fixes & UX tweaks
